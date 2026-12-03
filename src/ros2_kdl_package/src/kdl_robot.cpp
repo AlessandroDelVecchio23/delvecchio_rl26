@@ -225,6 +225,30 @@ void KDLRobot::addEE(const KDL::Frame &_f_F_ee)
     this->update(toStdVector(this->jntArray_.data), toStdVector(this->jntVel_.data));
 }
 
+// ----------------- EFFORT CONTROL ADDED METOD ----------------------------
+
+KDL::Jacobian KDLRobot::getJacobianAt(const KDL::JntArray &q)
+{
+    // This method computs the jacobian of any given configuration
+    // It works like this only if flange and end-effector are the same
+    KDL::Jacobian J(getNrJnts());
+    jacSol_->JntToJac(q, J);
+    return J;
+}
+
+KDL::Twist KDLRobot::getJacDotQDotAt(const KDL::JntArray &q, const KDL::JntArray &q_dot)
+{
+    // This method computs J_dot(q)*q_dot given any q and q_dot
+    KDL::JntArrayVel jntVel(q,q_dot);
+    KDL::Twist J_dot_q_dot;
+    jntJacDotSol_->JntToJacDot(jntVel, J_dot_q_dot);
+    return J_dot_q_dot; 
+}
+
+
+
+
+
 ////////////////////////////////////////////////////////////////////////////////
 //                              OTHER FUNCTIONS                               //
 ////////////////////////////////////////////////////////////////////////////////

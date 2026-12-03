@@ -1,0 +1,6 @@
+initial_pos_publisher:
+  ros__parameters:
+    initial_pos_j0: 0.332556
+    initial_pos_j1: 1.248887
+    initial_pos_j2: 4.102293
+    initial_pos_j3: 2.627729

@@ -127,6 +127,7 @@ class Iiwa_pub_sub : public rclcpp::Node
                 RCLCPP_INFO(this->get_logger(), "No data received yet! ...");
                 rclcpp::spin_some(node_handle_);
             }
+            joint_positions_cmd_ = joint_positions_;
 
             // Update KDLrobot object
             robot_->update(toStdVector(joint_positions_.data),toStdVector(joint_velocities_.data));
@@ -243,6 +244,11 @@ class Iiwa_pub_sub : public rclcpp::Node
             double dt = 1.0 / loop_rate;
             t_+=dt;
 
+            // THE POSITION WAS MODIFIED
+            // Update KDLrobot structure
+            robot_->update(toStdVector(joint_positions_.data),toStdVector(joint_velocities_.data));
+
+
             if (t_ < traj_duration_){
 
                 // Set endpoint twist
@@ -274,6 +280,8 @@ class Iiwa_pub_sub : public rclcpp::Node
                     }
                 }
 
+
+                
                 // Compute EE frame
                 KDL::Frame cartpos = robot_->getEEFrame();           
 
@@ -286,27 +294,66 @@ class Iiwa_pub_sub : public rclcpp::Node
                 std::cout << "The error norm is : " << error.norm() << std::endl;
 
                 if(cmd_interface_ == "position"){
-                    // Next Frame
-                    KDL::Frame nextFrame; nextFrame.M = cartpos.M; nextFrame.p = cartpos.p + (toKDL(p_.vel) + toKDL(Kp_*error))*dt; 
+                    // Next Frame to use a target frame
+                    KDL::Frame nextFrame; 
+                    // Target orientation is equal to current orientation (no control)
+                    nextFrame.M = cartpos.M; 
+                    // Target position
+                    nextFrame.p = cartpos.p + (toKDL(p_.vel) + toKDL(Kp_*error))*dt; 
 
                     // Compute IK
-                    joint_positions_cmd_ = joint_positions_;
-                    robot_->getInverseKinematics(nextFrame, joint_positions_cmd_);
+                    joint_positions_cmd_ = joint_positions_; //initialize the commands (in terms of position)
+                    //Update the position commands as the one thanks to which the target frame is reached
+                    robot_->getInverseKinematics(nextFrame, joint_positions_cmd_); 
+
                 }
                 else if(cmd_interface_ == "velocity"){
                     // Compute differential IK
-                    Vector6d cartvel; cartvel << p_.vel + Kp_*error, o_error;
-
+                    // Cartesian vector of six elements (linear and angular velocities of end-effector)
+                    Vector6d cartvel; 
+                    //control of linear velocity (like in the position case) for the first three components and than the orientation error (gain=1)
+                    cartvel << p_.vel + Kp_*error, o_error;
+                    
+                    //Convert cartesian velcoities in joint velocities (using pseudoinverse of geometric jacobian)
                     joint_velocities_cmd_.data = pseudoinverse(robot_->getEEJacobian().data)*cartvel;
                 }
                 else if(cmd_interface_ == "effort"){
 
-                    joint_efforts_cmd_.data[0] = 0.1*std::sin(2*M_PI*t_/total_time_);
+                    //DISCLAIMER: the control actually sucks,
+                    //using the pseudoinverse every time might give inconsistent relationships qd qddot e qddotdot
+
+                    // Feedback linearization control
+
+                    // 1 step: compute q_d
+                    KDL::Frame desired_pose; //definition of desired pose in task space
+                    desired_pose.p = toKDL(p_.pos);
+                    desired_pose.M = init_cart_pose_.M; //Orientation is equal to the initial one
+                    KDL::JntArray q_d(robot_->getNrJnts()); //Joint vector inizialization
+                    robot_->getInverseKinematics(desired_pose,q_d); // Inverse Kinematics (updates q_d)
+                    joint_positions_cmd_ = q_d;
+
+                    // 2 step: compute q_d_dot
+                    Vector6d desired_vel;
+                    desired_vel << p_.vel, Eigen::Vector3d::Zero(); // desired velocity in task space
+                    KDL::Jacobian J_d = robot_->getJacobianAt(q_d); // jacobian at desired configuration
+                    KDL::JntArray q_d_dot(robot_->getNrJnts());  
+                    q_d_dot.data = pseudoinverse(J_d.data)*desired_vel; // Inverse Differential Kinematics
+
+                    // 3 step: compute q_d_dotdot
+                    Vector6d desired_acc;
+                    desired_acc << p_.acc, Eigen::Vector3d::Zero(); // desired acceleration in task space
+                    KDL::JntArray q_d_dotdot(robot_->getNrJnts()); // inizialization desired joint acceleration
+                    KDL::Twist jdot_qdot = robot_->getJacDotQDotAt(q_d, q_d_dot); // Compute J_dot(q_d)*q_d_dot
+                    Vector6d jdot_qdot_eigen;
+                    jdot_qdot_eigen << toEigen(jdot_qdot.vel), toEigen(jdot_qdot.rot);
+                    q_d_dotdot.data = pseudoinverse(J_d.data)*(desired_acc - jdot_qdot_eigen); // Compute desired joint acceleration
+
+                    KDLController feedbackLinControl(*robot_);
+                    joint_efforts_cmd_.data = feedbackLinControl.idCntr(q_d, q_d_dot, q_d_dotdot, 20.0, 10.0);
 
                 }
 
-                // Update KDLrobot structure
-                robot_->update(toStdVector(joint_positions_.data),toStdVector(joint_velocities_.data));
+                
 
                 if(cmd_interface_ == "position"){
                     // Set joint position commands
@@ -321,6 +368,7 @@ class Iiwa_pub_sub : public rclcpp::Node
                     }
                 }
                 else if(cmd_interface_ == "effort"){
+
                     // Set joint effort commands
                     for (long int i = 0; i < joint_efforts_cmd_.data.size(); ++i) {
                         desired_commands_[i] = joint_efforts_cmd_(i);
@@ -357,6 +405,21 @@ class Iiwa_pub_sub : public rclcpp::Node
                     }
                 }
                 else if(cmd_interface_ == "effort"){
+
+                    // Riferimenti di velocita e accelerazione nulli
+                    KDL::JntArray dq_final(robot_->getNrJnts());
+                    KDL::JntArray ddq_final(robot_->getNrJnts());
+                    dq_final.data.setZero();
+                    ddq_final.data.setZero();
+
+                    double Kp_joint = 20.0;
+                    double Kd_joint = 10.0;
+
+                    // Continua a calcolare le coppie usando lo stato misurato
+                    KDLController feedbackLinControl(*robot_);
+                    joint_efforts_cmd_.data = feedbackLinControl.idCntr(joint_positions_cmd_,dq_final,ddq_final,Kp_joint,Kd_joint);
+
+
                     // Set joint effort commands
                     for (long int i = 0; i < joint_efforts_cmd_.data.size(); ++i) {
                         desired_commands_[i] = joint_efforts_cmd_(i);

@@ -1,0 +1,10 @@
+# Request
+float64 x
+float64 y
+float64 z
+float64 x_vel
+float64 y_vel
+float64 z_vel
+---
+# Response
+int32 error_code

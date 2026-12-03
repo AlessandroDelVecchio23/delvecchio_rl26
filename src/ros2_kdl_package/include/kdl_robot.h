@@ -60,7 +60,11 @@ public:
     Eigen::VectorXd getEEJacDotqDot();
 
     // inverse kinematics
-    void getInverseKinematics(KDL::Frame &f, KDL::JntArray &q);                           
+    void getInverseKinematics(KDL::Frame &f, KDL::JntArray &q);
+    
+    // Effort control added metod
+    KDL::Jacobian getJacobianAt(const KDL::JntArray &q);
+    KDL::Twist getJacDotQDotAt(const KDL::JntArray &q, const KDL::JntArray &q_dot);
 
 private:
 
